@@ -1,5 +1,6 @@
 """Conservative user-supplied sell-flow replay, with queue and latency assumptions."""
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal as D
 from math import isfinite
 from typing import Optional
@@ -15,6 +16,7 @@ class PaperBroker:
     fees_usd: D = D(0)
     settled: set = field(default_factory=set)
     reserve_fee: Optional[D] = None
+    _last_flow_at: Optional[datetime] = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         for name, value in (("cash", self.cash), ("fees", self.fees_usd)):
@@ -66,6 +68,11 @@ class PaperBroker:
             raise ValueError("invalid flow/fee")
         if self.reserve_fee is not None and fee > self.reserve_fee:
             raise ValueError("fill fee exceeds reservation fee")
+        if self._last_flow_at is not None and at < self._last_flow_at:
+            raise ValueError("sell flow must be chronological across markets")
+        # Even non-filling flow is an observed replay event. Quote replacement
+        # must not reset this clock; equal-time records across outcomes are valid.
+        self._last_flow_at = at
         fills = []
         for order in self.orders:
             q, remaining, ahead, latency = order
