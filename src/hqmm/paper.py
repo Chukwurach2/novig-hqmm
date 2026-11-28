@@ -1,6 +1,6 @@
 """Conservative user-supplied sell-flow replay, with queue and latency assumptions."""
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal as D
 from math import isfinite
 from typing import Optional
@@ -16,6 +16,7 @@ class PaperBroker:
     fees_usd: D = D(0)
     settled: set = field(default_factory=set)
     reserve_fee: Optional[D] = None
+    _fill_basis: dict = field(default_factory=dict, init=False, repr=False)
     _last_flow_at: Optional[datetime] = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
@@ -68,11 +69,12 @@ class PaperBroker:
             raise ValueError("invalid flow/fee")
         if self.reserve_fee is not None and fee > self.reserve_fee:
             raise ValueError("fill fee exceeds reservation fee")
-        if self._last_flow_at is not None and at < self._last_flow_at:
+        flow_at = at.astimezone(timezone.utc)
+        if self._last_flow_at is not None and flow_at < self._last_flow_at:
             raise ValueError("sell flow must be chronological across markets")
         # Even non-filling flow is an observed replay event. Quote replacement
         # must not reset this clock; equal-time records across outcomes are valid.
-        self._last_flow_at = at
+        self._last_flow_at = flow_at
         fills = []
         for order in self.orders:
             q, remaining, ahead, latency = order
@@ -94,24 +96,45 @@ class PaperBroker:
             self.cash -= unit_cost * filled
             self.fees_usd += fee * PAYOUT_USD * filled
             self.inventory[key] = self.inventory.get(key, 0) + filled
+            basis_count, basis_usd = self._fill_basis.get(key, (0, D(0)))
+            self._fill_basis[key] = (basis_count + filled, basis_usd + q.price * PAYOUT_USD * filled)
             order[1] -= filled
             contracts -= filled
             fills.append({"market": market_id, "outcome": outcome_id, "contracts": filled, "price": str(q.price)})
         return fills
 
     def settle(self, market_id, payouts):
-        """Explicit payout vector supports winner, PUSH cost refunds externally, or FMV.
-
-        PUSH cost accounting is not implemented: callers must not assume 50/50 refunds.
-        """
+        """Settle an explicit winner or FMV payout vector."""
         if market_id in self.settled:
             raise ValueError("duplicate settlement")
         held = {o for m, o in self.inventory if m == market_id}
         if not held <= payouts.keys() or any(not p.is_finite() or not 0 <= p <= 1 for p in payouts.values()):
             raise ValueError("complete valid payout vector required")
-        for key in list(self.inventory):
-            if key[0] == market_id:
-                self.cash += self.inventory.pop(key) * PAYOUT_USD * payouts[key[1]]
+        credits = {
+            key: quantity * PAYOUT_USD * payouts[key[1]]
+            for key, quantity in self.inventory.items() if key[0] == market_id
+        }
+        self._close_market(market_id, credits)
+
+    def settle_push(self, market_id):
+        """Refund verified PUSH fill principal and retain simulated stress fees."""
+        if market_id in self.settled:
+            raise ValueError("duplicate settlement")
+        credits = {}
+        for key, quantity in self.inventory.items():
+            if key[0] != market_id:
+                continue
+            basis_count, basis_usd = self._fill_basis.get(key, (0, D(0)))
+            if basis_count != quantity:
+                raise ValueError("complete fill cost basis required")
+            credits[key] = basis_usd
+        self._close_market(market_id, credits)
+
+    def _close_market(self, market_id, credits):
+        self.cash += sum(credits.values(), D(0))
+        for key in credits:
+            del self.inventory[key]
+            self._fill_basis.pop(key, None)
         self.orders = [o for o in self.orders if o[0].market_id != market_id]
         self.settled.add(market_id)
 
