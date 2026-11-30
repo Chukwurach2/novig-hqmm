@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timezone
 
 D = Decimal
 PAYOUT_USD = D("0.01")  # One Novig contract pays one cent.
@@ -80,5 +80,5 @@ class Quote:
         aware(self.expires_at)
         if type(self.contracts) is not int or self.contracts <= 0:
             raise ValueError("positive integer contracts required")
-        if self.expires_at <= self.created_at:
+        if self.expires_at.astimezone(timezone.utc) <= self.created_at.astimezone(timezone.utc):
             raise ValueError("expiry must follow creation")
