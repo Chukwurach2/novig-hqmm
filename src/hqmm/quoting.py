@@ -1,6 +1,6 @@
 """Long-only bids for mutually exclusive binary outcomes; no synthetic ask assumption."""
 from decimal import Decimal as D
-from datetime import timedelta
+from datetime import timedelta, timezone
 from hqmm.schemas import Quote, probability
 from hqmm.edge import buy_edge
 
@@ -25,5 +25,5 @@ def quote_binary(market_id, fair, inventory, now, costs, size=100, max_contracts
         target = p - half_spread - inventory_skew * D(held) / max_contracts
         prices = [x for x in GRID if x <= target]
         if quantity > 0 and prices and buy_edge(p, prices[-1], costs) > 0:
-            result.append(Quote(market_id, outcome, prices[-1], quantity, now, now + timedelta(seconds=ttl)))
+            result.append(Quote(market_id, outcome, prices[-1], quantity, now, now.astimezone(timezone.utc) + timedelta(seconds=ttl)))
     return result
